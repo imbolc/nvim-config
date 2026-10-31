@@ -721,6 +721,21 @@ vim.diagnostic.config({
 	update_in_insert = true,
 })
 
+-- Native gf opens todo links from the working directory; suppress Marksman's false missing-document warnings for those files.
+vim.lsp.config("marksman", {
+	handlers = {
+		["textDocument/publishDiagnostics"] = function(err, result, ctx, config)
+			if result then
+				result.diagnostics = vim.tbl_filter(function(diagnostic)
+					local link = diagnostic.message:match("^Link to non%-existent document '(.+)'$")
+					return not (link and vim.fn.filereadable(link) == 1)
+				end, result.diagnostics)
+			end
+			return vim.lsp.handlers["textDocument/publishDiagnostics"](err, result, ctx, config)
+		end,
+	},
+})
+
 -- Attach buffer-local LSP mappings whenever a native LSP client starts for a buffer.
 vim.api.nvim_create_autocmd("LspAttach", {
 	group = vim.api.nvim_create_augroup("UserLspConfig", {}),

@@ -31,6 +31,8 @@ rumdl check . || { set +x && printf "Run:\nrumdl fmt .\n" && exit 1; }
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/open_todo.lua
 # Check native LSP defaults and both SQL injection string forms.
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/lsp_defaults.lua
+# Check links from the todo repository into the current working repository.
+vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/markdown_links.lua
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/sql_injections.lua
 # Check first-run theme watching and recovery from invalid theme edits.
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/theme.lua
