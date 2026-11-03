@@ -651,9 +651,15 @@ if plugin_loading_enabled then
 	-- Enable native Nvim Tree-sitter highlighting for filetypes whose parsers are managed by nvim-treesitter or bundled with Nvim.
 	vim.api.nvim_create_autocmd("FileType", {
 		pattern = treesitter_filetypes,
-		callback = function()
+		callback = function(ev)
 			-- Keep files usable while missing parsers install asynchronously.
-			if not pcall(vim.treesitter.start) then
+			if not pcall(function()
+				if ev.match == "rust" then
+					-- Replace upstream's first macro rule with our SQLx-aware rule so Rust strings cannot cover SQL highlights.
+					vim.treesitter.query.get("rust", "injections").query:disable_pattern(1)
+				end
+				vim.treesitter.start(ev.buf)
+			end) then
 				return
 			end
 
