@@ -288,12 +288,54 @@ vim.cmd([[au FileType sh map <buffer> <leader>x :w\|!sh %<cr>]])
 vim.cmd([[au FileType python map <buffer> <leader>x :w\|!python3 %<cr>]])
 vim.cmd([[au FileType html map <buffer> <leader>x :w\|!open %<cr>]])
 vim.cmd([[au FileType javascript map <buffer> <leader>x :w\|!node %<cr>]])
-vim.cmd([[
-    " au FileType markdown setlocal wrap
-    au FileType markdown setlocal spell
-    au FileType markdown setlocal conceallevel=0
-    au FileType markdown map <buffer> <leader>x :w\|!comrak --unsafe -e table -e footnotes % > /tmp/vim.md.html && xdg-open /tmp/vim.md.html<cr>
-]])
+-- Embed local GitHub styling and Mermaid so preview styling and diagrams work offline.
+vim.api.nvim_create_autocmd("FileType", {
+	pattern = "markdown",
+	callback = function(ev)
+		vim.wo.spell = true
+		vim.wo.conceallevel = 0
+		vim.keymap.set("n", "<leader>x", function()
+			vim.cmd.write()
+			local result = vim.system({ "comrak", "--unsafe", "-e", "table", "-e", "footnotes" }, {
+				stdin = table.concat(vim.api.nvim_buf_get_lines(ev.buf, 0, -1, false), "\n"),
+				text = true,
+			}):wait()
+			if result.code ~= 0 then
+				vim.notify(result.stderr, vim.log.levels.ERROR)
+				return
+			end
+			local assets = vim.fn.stdpath("config") .. "/assets/markdown/"
+			local html = table.concat({
+				'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
+				"<!--",
+				table.concat(vim.fn.readfile(assets .. "LICENSES.txt"), "\n"),
+				"--><title>Markdown preview</title><style>",
+				table.concat(vim.fn.readfile(assets .. "github-markdown.css"), "\n"),
+				".markdown-body { box-sizing: border-box; max-width: 980px; margin: 0 auto; padding: 32px; }",
+				'</style></head><body class="markdown-body">',
+				result.stdout,
+				"<script>",
+				table.concat(vim.fn.readfile(assets .. "mermaid.min.js"), "\n"),
+				"</script><script>",
+				-- Use plain diagram text because Comrak wraps code in syntax-highlighting spans.
+				[[document.querySelectorAll('pre > code.language-mermaid').forEach(code => {
+    const pre = code.parentElement;
+    pre.className = 'mermaid';
+    pre.textContent = code.textContent;
+});
+mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default'});
+mermaid.run();]],
+				"</script></body></html>",
+			}, "\n")
+			local preview = "/tmp/vim.md.html"
+			assert(vim.fn.writefile(vim.split(html, "\n", { plain = true }), preview) == 0)
+			local _, err = vim.ui.open(preview)
+			if err then
+				vim.notify(err, vim.log.levels.ERROR)
+			end
+		end, { buffer = ev.buf, desc = "Preview Markdown" })
+	end,
+})
 vim.cmd([[
     au FileType yaml setlocal wrap
     au FileType yaml setlocal spell

@@ -33,6 +33,8 @@ vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/open_todo.lua
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/lsp_defaults.lua
 # Check links from the todo repository into the current working repository.
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/markdown_links.lua
+# Check embedded Markdown preview assets and renderer errors.
+vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/markdown_preview.lua
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/sql_injections.lua
 # Check first-run theme watching and recovery from invalid theme edits.
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/theme.lua

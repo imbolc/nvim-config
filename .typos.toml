@@ -1,6 +1,6 @@
-# Personal spell dictionaries contain explicitly accepted vocabulary.
+# Personal dictionaries and downloaded assets retain their original spelling.
 [files]
-extend-exclude = ["spell/**"]
+extend-exclude = ["spell/**", "assets/markdown/**"]
 
 # Accept Neovim's command for opening a fresh buffer in the current window.
 [default.extend-identifiers]

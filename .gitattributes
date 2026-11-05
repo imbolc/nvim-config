@@ -1,3 +1,7 @@
 # Don't show in `git diff`
 /lazy-lock.json  -diff
 
+# Keep downloaded preview assets out of code diffs.
+/assets/markdown/*.css -diff linguist-vendored
+/assets/markdown/*.js -diff linguist-vendored
+
