@@ -419,7 +419,7 @@ function OpenTodo(in_split, or_readme, show_errors)
 end
 
 vim.keymap.set("n", "<leader>t", "<cmd>lua OpenTodo(true, false, true)<cr>", { silent = true })
-vim.keymap.set("n", "<leader>T", "<cmd>vs ~/Documents/todo.md<cr>", { silent = true })
+vim.keymap.set("n", "<leader>T", "<cmd>vs ~/proj/todo/_root.md<cr>", { silent = true })
 
 vim.api.nvim_create_autocmd("VimEnter", {
 	callback = function()
@@ -695,13 +695,15 @@ if plugin_loading_enabled then
 		pattern = treesitter_filetypes,
 		callback = function(ev)
 			-- Keep files usable while missing parsers install asynchronously.
-			if not pcall(function()
-				if ev.match == "rust" then
-					-- Replace upstream's first macro rule with our SQLx-aware rule so Rust strings cannot cover SQL highlights.
-					vim.treesitter.query.get("rust", "injections").query:disable_pattern(1)
-				end
-				vim.treesitter.start(ev.buf)
-			end) then
+			if
+				not pcall(function()
+					if ev.match == "rust" then
+						-- Replace upstream's first macro rule with our SQLx-aware rule so Rust strings cannot cover SQL highlights.
+						vim.treesitter.query.get("rust", "injections").query:disable_pattern(1)
+					end
+					vim.treesitter.start(ev.buf)
+				end)
+			then
 				return
 			end
 
