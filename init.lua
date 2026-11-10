@@ -87,7 +87,7 @@ function FilePathComplete(findstart, base)
 		return { words = {}, refresh = "always" }
 	end
 
-	-- Return matching directory entries as completion items and mark them so Tab can navigate path popups.
+	-- Return matching directory entries as completion items for native autocomplete.
 	local matches = {}
 	for name, type in iterator do
 		if vim.startswith(name, file_prefix) then
@@ -98,7 +98,6 @@ function FilePathComplete(findstart, base)
 				abbr = name .. suffix,
 				kind = is_dir and "d" or "f",
 				menu = "[path]",
-				user_data = "filepath",
 			})
 		end
 	end
@@ -131,30 +130,26 @@ vim.api.nvim_create_autocmd("LspAttach", {
 
 -- Keep context-sensitive Tab completion; expression mappings expand the returned keycodes.
 vim.keymap.set("i", "<Tab>", function()
-	local completion = vim.fn.complete_info({ "mode", "pum_visible", "items" })
+	local completion = vim.fn.complete_info({ "pum_visible", "selected", "matches" })
+	-- Handle the open menu before path detection so member-access dots do not discard suggestions.
+	if completion.pum_visible == 1 then
+		-- Accept a sole visible match instead of cycling a highlighted or inserted match back to the typed text.
+		if #completion.matches == 1 then
+			return completion.selected == -1 and "<C-n><C-y>" or "<C-y>"
+		end
+		return "<C-n>"
+	end
+
 	local col = vim.fn.col(".") - 1
 	local line = vim.fn.getline(".")
 	local before_cursor = line:sub(1, col)
 
-	-- Detect path-source popups so Tab navigates them instead of restarting file completion.
-	local has_path_items = false
-	for _, item in ipairs(completion.items or {}) do
-		if item.user_data == "filepath" then
-			has_path_items = true
-			break
-		end
-	end
-
-	-- Prefer file completion for path-like tokens and select its first item so global `noselect` does not hide Tab's result.
+	-- Start file completion for path-like tokens and select its first item despite global `noselect`.
 	local is_path_context = before_cursor:match("%S*[/.~]%S*$") ~= nil
-	if is_path_context and completion.mode ~= "files" and not has_path_items then
-		local close_popup = completion.pum_visible == 1 and "<C-e>" or ""
-		return close_popup .. "<C-x><C-f><C-n>"
+	if is_path_context then
+		return "<C-x><C-f><C-n>"
 	end
 
-	if completion.pum_visible == 1 then
-		return "<C-n>"
-	end
 	if col == 0 or line:sub(col, col):match("%s") then
 		return "<Tab>"
 	else

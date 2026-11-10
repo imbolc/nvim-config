@@ -28,6 +28,8 @@ typos .
 rumdl check . || { set +x && printf "Run:\nrumdl fmt .\n" && exit 1; }
 
 # Tests
+# Check Tab acceptance and navigation with native completion menus.
+vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/completion.lua
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/open_todo.lua
 # Check native LSP defaults and both SQL injection string forms.
 vim --appimage-extract-and-run --headless -u NONE -i NONE -l tests/lsp_defaults.lua
