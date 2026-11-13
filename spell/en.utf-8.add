@@ -347,3 +347,7 @@ tokenizer
 unreviewed
 lockfiles
 TypeDB
+Egui
+Tauri
+Dioxus
+progressbar
