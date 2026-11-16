@@ -601,6 +601,10 @@ if plugin_loading_enabled then
 				args = { "/usr/local/bin/prettier", "--stdin-filepath", "$FILENAME" },
 				stdin = true,
 			},
+			sqruff = {
+				-- Keep formatted SQL when Sqruff reports remaining lint violations with exit code 1.
+				exit_codes = { 0, 1 },
+			},
 			taplo = {
 				-- Mirror the buffer's effective indent settings so TOML format-on-save keeps following Neovim's .editorconfig values.
 				args = function(_, ctx)
