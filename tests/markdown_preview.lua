@@ -17,7 +17,18 @@ vim.ui.open = function()
 end
 local path = vim.fn.tempname() .. " with spaces.md"
 vim.cmd.edit(vim.fn.fnameescape(path))
-vim.api.nvim_buf_set_lines(0, 0, -1, false, { "# Preview", "", "```mermaid", "flowchart LR", "A --> B", "```" })
+vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+	"# Preview",
+	"",
+	"- [ ] Pending",
+	"- [x] Done",
+	"- Regular item",
+	"",
+	"```mermaid",
+	"flowchart LR",
+	"A --> B",
+	"```",
+})
 vim.bo.filetype = "markdown"
 local render = assert(vim.fn.maparg(" x", "n", false, true).callback)
 render()
@@ -46,4 +57,10 @@ end
 render()
 assert(notified and not opened and html == previous)
 assert(vim.uv.fs_unlink(path))
+
+-- Task-list classes let the stylesheet display checkboxes in place of bullets.
+local task_item = '<li class="task-list-item"><input type="checkbox" class="task-list-item-checkbox"'
+assert(html:find(task_item .. ' disabled="" /> Pending</li>', 1, true), "Missing unchecked task")
+assert(html:find(task_item .. ' checked="" disabled="" /> Done</li>', 1, true), "Missing checked task")
+assert(html:find("<li>Regular item</li>", 1, true))
 print("Offline Markdown preview regression check passed")

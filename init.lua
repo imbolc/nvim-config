@@ -291,7 +291,8 @@ vim.api.nvim_create_autocmd("FileType", {
 		vim.wo.conceallevel = 0
 		vim.keymap.set("n", "<leader>x", function()
 			vim.cmd.write()
-			local result = vim.system({ "comrak", "--unsafe", "-e", "table", "-e", "footnotes" }, {
+			-- Emit task-list checkboxes with the classes used by the bundled GitHub stylesheet.
+			local result = vim.system({ "comrak", "--unsafe", "-e", "table,footnotes,tasklist", "--tasklist-classes" }, {
 				stdin = table.concat(vim.api.nvim_buf_get_lines(ev.buf, 0, -1, false), "\n"),
 				text = true,
 			}):wait()
