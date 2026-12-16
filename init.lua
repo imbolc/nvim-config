@@ -5,7 +5,6 @@ vim.g.mapleader = " "
 
 vim.opt.mouse = ""
 
-vim.opt.autowrite = true -- automatically :write before running a commands
 vim.opt.spell = true
 vim.opt.spelllang = "en,ru"
 -- Store zg additions in the repo
@@ -290,7 +289,10 @@ vim.api.nvim_create_autocmd("FileType", {
 		vim.wo.spell = true
 		vim.wo.conceallevel = 0
 		vim.keymap.set("n", "<leader>x", function()
-			vim.cmd.write()
+			-- Writing an issue buffer sends its text, so save only real files and preview issue drafts unsent.
+			if vim.bo.buftype == "" then
+				vim.cmd.write()
+			end
 			-- Emit task-list checkboxes with the classes used by the bundled GitHub stylesheet.
 			local result = vim.system({ "comrak", "--unsafe", "-e", "table,footnotes,tasklist", "--tasklist-classes" }, {
 				stdin = table.concat(vim.api.nvim_buf_get_lines(ev.buf, 0, -1, false), "\n"),
@@ -426,6 +428,104 @@ vim.api.nvim_create_autocmd("VimEnter", {
 		end
 	end,
 })
+
+-- Run a git-native-issue command for the issue buffers below and return its output.
+local function git_issue(...)
+	local result = vim.system({ "git", "issue", ... }, { text = true }):wait()
+	-- Require an error text too, since `ls --format full` exits with 1 when the last issue has no metadata.
+	if result.code ~= 0 and result.stderr ~= "" then
+		error(vim.trim(result.stderr), 0)
+	end
+	return vim.trim(result.stdout)
+end
+
+-- Show issues as buffers, so that usual Vim commands are enough to read and write them: `issue://open`, `issue://closed`,
+-- and `issue://all` list issues, and `issue://<id>` shows one. Text written at the end becomes a new issue or a comment.
+local function edit_issue(ev)
+	local name = ev.match:match("^issue://(.*)")
+	local is_list = vim.list_contains({ "open", "closed", "all" }, name)
+	local bo = vim.bo[ev.buf]
+
+	if ev.event == "BufWriteCmd" then
+		-- Send only the text added at the end, because git-native-issue cannot edit descriptions and comments.
+		local text = table.concat(vim.api.nvim_buf_get_lines(ev.buf, 0, -1, false), "\n")
+		local shown = vim.b[ev.buf].issue_shown
+		if not vim.startswith(text, shown) then
+			error("Only text added at the end can be sent, undo the other changes first", 0)
+		end
+		text = vim.trim(text:sub(#shown + 1))
+		if is_list then
+			-- Split the text like a commit message: the first line is the title, the rest is the description.
+			local title, body = text:match("^([^\n]*)\n*(.*)$")
+			git_issue("create", title, "-m", body)
+		else
+			git_issue("comment", name, "-m", text)
+		end
+	elseif ev.event == "BufReadCmd" or bo.modified then
+		-- Loading needs nothing here, since entering the buffer follows and fills it. On later visits, keep unsent text.
+		return
+	end
+
+	-- Replace the buffer text, leaving nothing to send, and nothing to undo, since undo would not change the issues.
+	local function show(text)
+		local undolevels = bo.undolevels
+		bo.undolevels = -1
+		vim.api.nvim_buf_set_lines(ev.buf, 0, -1, false, vim.split(text, "\n"))
+		bo.undolevels = undolevels
+		bo.modified = false
+		vim.b[ev.buf].issue_shown = text
+	end
+	if is_list then
+		-- Move labels and other details up to the issue's line, so that every listed line can be opened or closed.
+		local list = git_issue("ls", "--state", name, "--format", "full"):gsub("\n +", "  ")
+		-- New issues are open, so do not invite to write them where they would not show up.
+		local hint = name == "closed" and "" or "<!-- Write a new issue below, title first, and send it with :w -->"
+		show(vim.trim(list .. "\n\n" .. hint) .. "\n")
+
+		-- Open an issue with Enter as well as with `gf`, keeping its usual move down on other lines.
+		vim.keymap.set("n", "<CR>", function()
+			return vim.fn.getline("."):find("^%x+ %[") and "0gf" or "<CR>"
+		end, { buffer = ev.buf, expr = true, desc = "Open issue" })
+	else
+		show(git_issue("show", name) .. "\n\n<!-- Write a comment below and send it with :w -->\n")
+	end
+	bo.buftype = "acwrite"
+	bo.filetype = "markdown"
+	-- Let `gf` open the issue ID under the cursor, or the first one on the line, so that any column of a list works.
+	bo.includeexpr = [[substitute(v:fname .. ' ' .. getline('.'), '.\{-}\(\x\{7}\).*', 'issue://\1', '')]]
+
+	-- Close or reopen the issue under the cursor in a list, or the shown one.
+	vim.keymap.set("n", "<leader>c", function()
+		local id, state = vim.fn.getline(is_list and "." or 1):match("(%x+) %[(.-)%]")
+		local reopen = state == "closed"
+		if bo.modified then
+			vim.notify("Send your text with :w first", vim.log.levels.WARN)
+		elseif id then
+			git_issue("state", id, reopen and "--open" or "--close")
+			if is_list then
+				-- Relabel the line instead of reloading, so a closed issue stays listed and the same key can reopen it.
+				local label = id .. (reopen and " [open]" or " [closed]")
+				show((vim.b[ev.buf].issue_shown:gsub(id .. " %[.-%]", label, 1)))
+			else
+				vim.cmd.edit()
+			end
+		end
+	end, { buffer = ev.buf, silent = true, desc = "Close or reopen issue" })
+end
+
+-- Refresh issues on every visit, to show changes made elsewhere while staying on the same line.
+vim.api.nvim_create_autocmd({ "BufReadCmd", "BufEnter", "BufWriteCmd" }, {
+	pattern = "issue://*",
+	callback = function(ev)
+		-- Report failures as plain messages instead of Lua stack traces, keeping unsent text in the buffer.
+		local ok, err = pcall(edit_issue, ev)
+		if not ok then
+			vim.notify(err, vim.log.levels.ERROR)
+		end
+	end,
+})
+
+vim.keymap.set("n", "<leader>i", "<cmd>tabedit issue://open<cr>", { silent = true, desc = "List Issues" })
 
 -------------
 -- Plugins --
