@@ -52,7 +52,14 @@ end
 keys("<leader>i")
 assert(vim.api.nvim_buf_get_name(0) == "issue://open" and vim.fn.getline(1):find("^<!%-%-"), notified)
 keys("Gititle<CR><CR>First *paragraph*<CR><CR>Second<Esc>:w<CR>")
-assert(shows("[open] title") and not shows("paragraph") and not vim.bo.modified and changes() == 1, notified)
+assert(
+	vim.fn.getline(1):find("^%x%x%x%x%x%x%x  now title$")
+		and not shows("[open]")
+		and not shows("paragraph")
+		and not vim.bo.modified
+		and changes() == 1,
+	notified
+)
 
 -- `gf` opens an issue from any column of its line; a title-only list also covers the misleading `ls` exit code.
 keys("gg$gf")
@@ -85,20 +92,27 @@ keys(":e!<CR>")
 keys("<leader>c")
 assert(shows("[closed]") and changes() == 3, notified)
 keys("<C-^>")
-assert(vim.api.nvim_buf_get_name(0) == "issue://open" and not shows("] title"))
+assert(vim.api.nvim_buf_get_name(0) == "issue://open" and vim.fn.getline(1):find("^<!%-%-"), vim.fn.getline(1))
 
 -- Closing or reopening from a list keeps the issue there, so pressing the same key again reverts it.
 keys(":e issue://closed<CR>")
+assert(vim.fn.getline(1):find("^%x%x%x%x%x%x%x  now %[closed%] title$"), vim.fn.getline(1))
 assert(not shows("<!--"), "A new issue would not show up in the closed list")
 keys("<leader>c")
-assert(shows("[open] title") and git("issue", "ls"):find("[open] title", 1, true) and changes() == 4, notified)
+assert(
+	vim.fn.getline(1):find("^%x%x%x%x%x%x%x  now title$")
+		and not shows("[open]")
+		and git("issue", "ls"):find("[open] title", 1, true)
+		and changes() == 4,
+	notified
+)
 keys("<leader>c")
-assert(shows("[closed] title") and git("issue", "ls") == "" and changes() == 5, notified)
+assert(vim.fn.getline(1):find("^%x%x%x%x%x%x%x  now %[closed%] title$") and git("issue", "ls") == "" and changes() == 5, notified)
 keys("<leader>c")
-assert(shows("[open] title") and changes() == 6, notified)
+assert(vim.fn.getline(1):find("^%x%x%x%x%x%x%x  now title$") and changes() == 6, notified)
 -- Undo cannot change the stored state, so it must not change the shown one either.
 keys("u")
-assert(shows("[open] title") and not vim.bo.modified)
+assert(vim.fn.getline(1):find("^%x%x%x%x%x%x%x  now title$") and not vim.bo.modified)
 
 -- Edits to the listed issues are never sent, and an unsent new issue blocks closing.
 keys("ggx:w<CR>")
@@ -116,7 +130,7 @@ assert(changes() == 7 and #vim.api.nvim_list_tabpages() == tabs, notified)
 keys("<leader>i")
 git("issue", "create", "added elsewhere", "--label", "bug", "--priority", "high")
 keys("<leader>i")
-assert(shows("[open] added elsewhere  labels:bug priority:high\n"), notified)
+assert(shows("  now added elsewhere  labels:bug priority:high\n") and not shows("[open]"), notified)
 
 -- Enter opens an issue from any column, and coming back stays on its line, so that `<leader>c` closes the same issue.
 vim.cmd.tabonly() -- another tab with the same list would hide a lost position
@@ -131,6 +145,46 @@ assert(vim.fn.getline("."):find(id, 1, true) == 1, "Coming back moved the cursor
 assert(vim.fn.search("^<!--") > 0)
 keys("<CR>")
 assert(vim.api.nvim_buf_get_name(0) == "issue://open" and vim.fn.line(".") == vim.fn.line("$"))
+
+-- Lists stay sorted by creation while showing right-aligned relative update ages and `[closed]` after the age.
+local now = os.time()
+local function git_at(ts, ...)
+	local result = vim.system({ "git", ... }, {
+		text = true,
+		env = { GIT_AUTHOR_DATE = tostring(ts) .. " +0000", GIT_COMMITTER_DATE = tostring(ts) .. " +0000" },
+	}):wait()
+	assert(result.code == 0, result.stderr)
+	return vim.trim(result.stdout)
+end
+local year_old_id = git_at(now - 364 * 86400, "issue", "create", "nearly a year old"):match("(%x+)$")
+local old_id = git_at(now - 3 * 86400, "issue", "create", "older 100% [closed] issue"):match("(%x+)$")
+local mid_id = git_at(now - 2 * 86400, "issue", "create", "middle closed issue"):match("(%x+)$")
+git_at(now - 2 * 3600, "issue", "state", mid_id, "--close")
+-- Commenting on the older issue refreshes its update age without moving it above newer issues.
+git_at(now - 30 * 60, "issue", "comment", old_id, "-m", "recent reply")
+keys(":e issue://all<CR>")
+local all_lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+assert(not shows("[open]"), "List should hide [open]")
+local mid_line, old_line, year_old_line
+for i, line in ipairs(all_lines) do
+	if vim.startswith(line, mid_id) then
+		mid_line = i
+		assert(line == mid_id .. "   2h [closed] middle closed issue", line)
+	elseif vim.startswith(line, old_id) then
+		old_line = i
+		assert(line == old_id .. "  30m older 100% [closed] issue", line)
+	elseif vim.startswith(line, year_old_id) then
+		year_old_line = i
+		assert(line == year_old_id .. " 11mo nearly a year old", line)
+	end
+end
+assert(mid_line and old_line and year_old_line and mid_line < old_line and old_line < year_old_line, "Creation order broke")
+-- Closing and reopening in a list updates the age to `now` and preserves `%` and `[closed]` inside the title.
+vim.api.nvim_win_set_cursor(0, { old_line, 0 })
+keys("<leader>c")
+assert(vim.fn.getline(old_line) == old_id .. "  now [closed] older 100% [closed] issue", vim.fn.getline(old_line))
+keys("<leader>c")
+assert(vim.fn.getline(old_line) == old_id .. "  now older 100% [closed] issue", vim.fn.getline(old_line))
 
 -- Missing issues report the command's own error.
 keys(":e issue://abcdef0<CR>")

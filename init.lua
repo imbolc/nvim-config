@@ -439,6 +439,51 @@ local function git_issue(...)
 	return vim.trim(result.stdout)
 end
 
+-- Format an elapsed duration in seconds as a compact relative age for the issue list column.
+local function format_age(seconds)
+	local diff = math.max(0, seconds)
+	-- Use 1/12th of a 365-day year for months so ages step cleanly from 11mo to 1y.
+	for _, unit in ipairs({
+		{ 31536000, "y" },
+		{ 2628000, "mo" },
+		{ 604800, "w" },
+		{ 86400, "d" },
+		{ 3600, "h" },
+		{ 60, "m" },
+	}) do
+		if diff >= unit[1] then
+			return math.floor(diff / unit[1]) .. unit[2]
+		end
+	end
+	return "now"
+end
+
+-- Read each issue's latest commit timestamp directly from refs/issues/ because `git issue ls` omits dates.
+local function issue_updated_times()
+	local result = vim.system(
+		{ "git", "for-each-ref", "--format=%(refname:lstrip=2) %(authordate:unix)", "refs/issues/" },
+		{ text = true }
+	):wait()
+	if result.code ~= 0 then
+		error(vim.trim(result.stderr), 0)
+	end
+	local updated = {}
+	for uuid, ts in result.stdout:gmatch("(%S+) (%d+)") do
+		updated[uuid:sub(1, 7)] = tonumber(ts)
+	end
+	return updated
+end
+
+-- Parse a formatted issue list line into its ID, closed flag, and title/metadata text.
+local function parse_issue_line(line)
+	local id, age, rest = line:match("^(%x%x%x%x%x%x%x) +(%S+) (.*)$")
+	if not id or (age ~= "now" and age ~= "?" and not age:find("^%d+[mhdwy]$") and not age:find("^%d+mo$")) then
+		return nil
+	end
+	local closed = vim.startswith(rest, "[closed] ")
+	return id, closed, closed and rest:sub(10) or rest
+end
+
 -- Show issues as buffers, so that usual Vim commands are enough to read and write them: `issue://open`, `issue://closed`,
 -- and `issue://all` list issues, and `issue://<id>` shows one. Text written at the end becomes a new issue or a comment.
 local function edit_issue(ev)
@@ -478,13 +523,26 @@ local function edit_issue(ev)
 	if is_list then
 		-- Move labels and other details up to the issue's line, so that every listed line can be opened or closed.
 		local list = git_issue("ls", "--state", name, "--format", "full"):gsub("\n +", "  ")
+		if list ~= "" then
+			-- Replace `[open]`/`[closed]` with a right-aligned relative update age, keeping `[closed]` only for closed issues.
+			local updated, now = issue_updated_times(), os.time()
+			local lines = vim.split(list, "\n", { plain = true })
+			for i, line in ipairs(lines) do
+				local id, state, rest = line:match("^(%x+) %[(.-)%] (.*)$")
+				if id then
+					local age = updated[id] and format_age(now - updated[id]) or "?"
+					lines[i] = ("%s %4s %s%s"):format(id, age, state == "closed" and "[closed] " or "", rest)
+				end
+			end
+			list = table.concat(lines, "\n")
+		end
 		-- New issues are open, so do not invite to write them where they would not show up.
 		local hint = name == "closed" and "" or "<!-- Write a new issue below, title first, and send it with :w -->"
 		show(vim.trim(list .. "\n\n" .. hint) .. "\n")
 
 		-- Open an issue with Enter as well as with `gf`, keeping its usual move down on other lines.
 		vim.keymap.set("n", "<CR>", function()
-			return vim.fn.getline("."):find("^%x+ %[") and "0gf" or "<CR>"
+			return parse_issue_line(vim.fn.getline(".")) and "0gf" or "<CR>"
 		end, { buffer = ev.buf, expr = true, desc = "Open issue" })
 	else
 		show(git_issue("show", name) .. "\n\n<!-- Write a comment below and send it with :w -->\n")
@@ -496,16 +554,23 @@ local function edit_issue(ev)
 
 	-- Close or reopen the issue under the cursor in a list, or the shown one.
 	vim.keymap.set("n", "<leader>c", function()
-		local id, state = vim.fn.getline(is_list and "." or 1):match("(%x+) %[(.-)%]")
-		local reopen = state == "closed"
+		local id, reopen, rest
+		if is_list then
+			id, reopen, rest = parse_issue_line(vim.fn.getline("."))
+		else
+			local state
+			id, state = vim.fn.getline(1):match("(%x+) %[(.-)%]")
+			reopen = state == "closed"
+		end
 		if bo.modified then
 			vim.notify("Send your text with :w first", vim.log.levels.WARN)
 		elseif id then
 			git_issue("state", id, reopen and "--open" or "--close")
 			if is_list then
 				-- Relabel the line instead of reloading, so a closed issue stays listed and the same key can reopen it.
-				local label = id .. (reopen and " [open]" or " [closed]")
-				show((vim.b[ev.buf].issue_shown:gsub(id .. " %[.-%]", label, 1)))
+				local lines = vim.split(vim.b[ev.buf].issue_shown, "\n", { plain = true })
+				lines[vim.fn.line(".")] = ("%s %4s %s%s"):format(id, "now", reopen and "" or "[closed] ", rest)
+				show(table.concat(lines, "\n"))
 			else
 				vim.cmd.edit()
 			end
