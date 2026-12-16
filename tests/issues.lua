@@ -3,6 +3,7 @@
 local source = table.concat(vim.fn.readfile("init.lua"), "\n")
 assert(not source:find("opt.autowrite", 1, true), "'autowrite' would send unfinished comments")
 vim.g.mapleader = " "
+vim.opt.wrap = false -- match init.lua's default so issue detail wrapping is actually exercised
 assert(loadstring(assert(source:match('\n(%-%- Run a git%-native%-issue command.-desc = "List Issues" }%))'))))()
 -- Load the Markdown preview too, because it usually writes the buffer first.
 assert(loadstring(assert(source:match("(%-%- Embed local GitHub styling.-)\nvim%.cmd%(%[%[\n    au FileType yaml"))))()
@@ -185,6 +186,32 @@ keys("<leader>c")
 assert(vim.fn.getline(old_line) == old_id .. "  now [closed] older 100% [closed] issue", vim.fn.getline(old_line))
 keys("<leader>c")
 assert(vim.fn.getline(old_line) == old_id .. "  now older 100% [closed] issue", vim.fn.getline(old_line))
+
+-- Issue details soft-wrap without leaking wrap to lists, splits, new tabs, or other buffers.
+assert(not vim.wo.wrap and not vim.go.wrap, "Issue list and global default should stay unwrapped")
+keys("<CR>")
+assert(vim.api.nvim_buf_get_name(0) == "issue://" .. old_id and vim.wo.wrap and not vim.go.wrap, "Issue detail should wrap locally")
+local detail_win = vim.api.nvim_get_current_win()
+-- Splitting from a detail buffer must keep the detail wrapped and restore unwrapped state in the new split.
+vim.cmd("vsplit | enew")
+assert(not vim.wo.wrap, "New split from an issue detail should not leak wrap")
+assert(vim.wo[detail_win].wrap, "Leaving focus to another split should keep the issue detail wrapped")
+vim.cmd.close()
+-- Returning from a detail buffer restores `nowrap`, and revisiting an unsent draft wraps again.
+keys("Godraft<Esc><C-^>")
+assert(vim.api.nvim_buf_get_name(0) == "issue://all" and not vim.wo.wrap, "Returning to list should restore nowrap")
+keys("<C-^>")
+assert(vim.api.nvim_buf_get_name(0) == "issue://" .. old_id and vim.bo.modified and vim.wo.wrap, "Draft detail should wrap")
+keys(":e!<CR><C-^>")
+assert(not vim.wo.wrap, "List should remain unwrapped")
+-- Entering a detail buffer from a wrapped window preserves that window's wrap setting on return.
+vim.cmd.enew()
+vim.opt_local.wrap = true
+keys(":e issue://" .. old_id .. "<CR>")
+assert(vim.wo.wrap)
+keys("<C-^>")
+assert(vim.wo.wrap, "Previously wrapped window should stay wrapped after leaving issue detail")
+vim.opt_local.wrap = false
 
 -- Missing issues report the command's own error.
 keys(":e issue://abcdef0<CR>")

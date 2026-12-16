@@ -484,11 +484,25 @@ local function parse_issue_line(line)
 	return id, closed, closed and rest:sub(10) or rest
 end
 
+-- Return true when an `issue://` buffer name is a list rather than a single issue.
+local function is_issue_list(name)
+	return vim.list_contains({ "open", "closed", "all" }, name)
+end
+
+-- Restore the window's wrap setting if it was enabled for an issue detail buffer.
+local function restore_issue_wrap()
+	if vim.w.issue_prev_wrap ~= nil then
+		-- Use opt_local instead of vim.wo so changing wrap never mutates the global default for new tabs.
+		vim.opt_local.wrap = vim.w.issue_prev_wrap
+		vim.w.issue_prev_wrap = nil
+	end
+end
+
 -- Show issues as buffers, so that usual Vim commands are enough to read and write them: `issue://open`, `issue://closed`,
 -- and `issue://all` list issues, and `issue://<id>` shows one. Text written at the end becomes a new issue or a comment.
 local function edit_issue(ev)
 	local name = ev.match:match("^issue://(.*)")
-	local is_list = vim.list_contains({ "open", "closed", "all" }, name)
+	local is_list = is_issue_list(name)
 	local bo = vim.bo[ev.buf]
 
 	if ev.event == "BufWriteCmd" then
@@ -586,6 +600,44 @@ vim.api.nvim_create_autocmd({ "BufReadCmd", "BufEnter", "BufWriteCmd" }, {
 		local ok, err = pcall(edit_issue, ev)
 		if not ok then
 			vim.notify(err, vim.log.levels.ERROR)
+		end
+	end,
+})
+
+-- Soft-wrap issue detail buffers and restore the window's previous wrap setting when switching away.
+vim.api.nvim_create_autocmd("BufEnter", {
+	callback = function(ev)
+		local name = vim.api.nvim_buf_get_name(ev.buf):match("^issue://(.*)")
+		if name and not is_issue_list(name) then
+			if vim.w.issue_prev_wrap == nil then
+				vim.w.issue_prev_wrap = vim.wo.wrap
+			end
+			vim.opt_local.wrap = true
+		else
+			restore_issue_wrap()
+		end
+	end,
+})
+
+-- Restore wrap before the next buffer's FileType autocmds run so filetypes like yaml can enable wrap.
+vim.api.nvim_create_autocmd("BufWinLeave", {
+	pattern = "issue://*",
+	callback = function(ev)
+		if vim.api.nvim_get_current_buf() == ev.buf then
+			restore_issue_wrap()
+		end
+	end,
+})
+
+-- Carry the saved wrap state across splits of an issue detail window so the new split does not leak wrap.
+vim.api.nvim_create_autocmd("WinNew", {
+	callback = function()
+		if vim.api.nvim_win_get_config(0).relative ~= "" then
+			return
+		end
+		local prev = vim.fn.win_getid(vim.fn.winnr("#"))
+		if prev > 0 and vim.w[prev].issue_prev_wrap ~= nil then
+			vim.w.issue_prev_wrap = vim.w[prev].issue_prev_wrap
 		end
 	end,
 })
