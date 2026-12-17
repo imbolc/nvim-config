@@ -131,7 +131,7 @@ assert(changes() == 7 and #vim.api.nvim_list_tabpages() == tabs, notified)
 keys("<leader>i")
 git("issue", "create", "added elsewhere", "--label", "bug", "--priority", "high")
 keys("<leader>i")
-assert(shows("  now added elsewhere  labels:bug priority:high\n") and not shows("[open]"), notified)
+assert(shows("  now added elsewhere · bug · priority=high\n") and not shows("[open]"), notified)
 
 -- Enter opens an issue from any column, and coming back stays on its line, so that `<leader>c` closes the same issue.
 vim.cmd.tabonly() -- another tab with the same list would hide a lost position
@@ -212,6 +212,72 @@ assert(vim.wo.wrap)
 keys("<C-^>")
 assert(vim.wo.wrap, "Previously wrapped window should stay wrapped after leaving issue detail")
 vim.opt_local.wrap = false
+
+-- Labels and structured fields render as `Title · tag · key=value` and highlight exact spans even when titles contain ` · `.
+local issue_ns = vim.api.nvim_get_namespaces().git_issue_list
+local function line_marks(lnum)
+	local line = vim.fn.getline(lnum)
+	local marks = vim.api.nvim_buf_get_extmarks(0, issue_ns, { lnum - 1, 0 }, { lnum - 1, -1 }, { details = true })
+	return vim.tbl_map(function(mark)
+		return { line:sub(mark[3] + 1, mark[4].end_col), mark[4].hl_group }
+	end, marks)
+end
+local meta_id = git(
+	"issue",
+	"create",
+	"a · b",
+	"-l",
+	"bug",
+	"-l",
+	"area=ui",
+	"-a",
+	"alice@example.com",
+	"-p",
+	"critical",
+	"--milestone",
+	"v1 launch"
+):match("(%x+)$")
+keys(":e issue://open<CR>")
+local meta_line, high_line
+for i, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+	if vim.startswith(line, meta_id) then
+		meta_line = i
+	elseif line:find("added elsewhere", 1, true) then
+		high_line = i
+	end
+end
+assert(meta_line and high_line)
+assert(
+	vim.fn.getline(meta_line)
+		== meta_id .. "  now a · b · bug · area=ui · assignee=alice@example.com · priority=critical · milestone=v1 launch",
+	vim.fn.getline(meta_line)
+)
+local expected_tags = {
+	{ " · ", "Comment" },
+	{ "bug", "Identifier" },
+	{ " · ", "Comment" },
+	{ "area=ui", "Identifier" },
+	{ " · ", "Comment" },
+	{ "assignee=alice@example.com", "Identifier" },
+	{ " · ", "Comment" },
+	{ "priority=critical", "Identifier" },
+	{ " · ", "Comment" },
+	{ "milestone=v1 launch", "Identifier" },
+}
+assert(vim.deep_equal(line_marks(meta_line), vim.list_extend({ { meta_id .. "  now", "Comment" } }, expected_tags)))
+local high_marks = line_marks(high_line)
+assert(vim.deep_equal(high_marks[#high_marks], { "priority=high", "Identifier" }))
+-- Closing in place shifts highlight spans past `[closed]` without misaligning trailing tags.
+vim.api.nvim_win_set_cursor(0, { meta_line, 0 })
+keys("<leader>c")
+assert(
+	vim.deep_equal(
+		line_marks(meta_line),
+		vim.list_extend({ { meta_id .. "  now [closed]", "Comment" } }, expected_tags)
+	)
+)
+keys("<leader>c")
+assert(vim.deep_equal(line_marks(meta_line), vim.list_extend({ { meta_id .. "  now", "Comment" } }, expected_tags)))
 
 -- Missing issues report the command's own error.
 keys(":e issue://abcdef0<CR>")

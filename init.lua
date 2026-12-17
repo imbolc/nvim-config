@@ -474,6 +474,72 @@ local function issue_updated_times()
 	return updated
 end
 
+-- Namespace for highlighting issue list metadata (ID, age, state, and trailing tags).
+local issue_ns = vim.api.nvim_create_namespace("git_issue_list")
+
+-- Parse the indented metadata line emitted by `git issue ls --format full` into display tags.
+local function parse_issue_detail(detail)
+	local s = " " .. vim.trim(detail)
+	local milestone, priority, assignee
+	s = s:gsub(" milestone:(.*)$", function(v)
+		milestone = v
+		return ""
+	end)
+	s = s:gsub(" priority:(%S+)$", function(v)
+		priority = v
+		return ""
+	end)
+	s = s:gsub(" assignee:(%S+)$", function(v)
+		assignee = v
+		return ""
+	end)
+	local labels = s:match("^ labels:(.*)$")
+
+	local tags = {}
+	if labels and labels ~= "" then
+		vim.list_extend(tags, vim.split(labels, ",%s*"))
+	end
+	if assignee and assignee ~= "" then
+		table.insert(tags, "assignee=" .. assignee)
+	end
+	if priority and priority ~= "" then
+		table.insert(tags, "priority=" .. priority)
+	end
+	if milestone and milestone ~= "" then
+		table.insert(tags, "milestone=" .. milestone)
+	end
+	return tags
+end
+
+-- Highlight list metadata (ID, age, state, and trailing tags) so issue titles stand out while skimming.
+local function apply_list_highlights(buf, meta)
+	vim.api.nvim_buf_clear_namespace(buf, issue_ns, 0, -1)
+	local lines = vim.api.nvim_buf_get_lines(buf, 0, #meta, false)
+	for i, item in ipairs(meta) do
+		local line = lines[i]
+		local prefix_end = line and line:match("^%x%x%x%x%x%x%x +%S+()")
+		if prefix_end then
+			local row = i - 1
+			local closed_end = line:match("^ %[closed%]()", prefix_end)
+			-- Dim ID, relative age, and optional `[closed]` tag together before the title.
+			local head_end = (closed_end or prefix_end) - 1
+			vim.api.nvim_buf_set_extmark(buf, issue_ns, row, 0, { end_col = head_end, hl_group = "Comment" })
+			-- Skip the title's exact byte length so ` · ` inside a title is never highlighted as metadata.
+			local pos = head_end + 1 + item.title_len
+			for _, tag in ipairs(item.tags) do
+				local sep_end = pos + #" · "
+				local tag_end = sep_end + #tag
+				if tag_end > #line then
+					break
+				end
+				vim.api.nvim_buf_set_extmark(buf, issue_ns, row, pos, { end_col = sep_end, hl_group = "Comment" })
+				vim.api.nvim_buf_set_extmark(buf, issue_ns, row, sep_end, { end_col = tag_end, hl_group = "Identifier" })
+				pos = tag_end
+			end
+		end
+	end
+end
+
 -- Parse a formatted issue list line into its ID, closed flag, and title/metadata text.
 local function parse_issue_line(line)
 	local id, age, rest = line:match("^(%x%x%x%x%x%x%x) +(%S+) (.*)$")
@@ -535,24 +601,39 @@ local function edit_issue(ev)
 		vim.b[ev.buf].issue_shown = text
 	end
 	if is_list then
-		-- Move labels and other details up to the issue's line, so that every listed line can be opened or closed.
-		local list = git_issue("ls", "--state", name, "--format", "full"):gsub("\n +", "  ")
-		if list ~= "" then
-			-- Replace `[open]`/`[closed]` with a right-aligned relative update age, keeping `[closed]` only for closed issues.
-			local updated, now = issue_updated_times(), os.time()
-			local lines = vim.split(list, "\n", { plain = true })
-			for i, line in ipairs(lines) do
-				local id, state, rest = line:match("^(%x+) %[(.-)%] (.*)$")
+		-- Format each issue onto one line with a relative update age, `[closed]` only when closed, and ` · ` tags.
+		local raw = git_issue("ls", "--state", name, "--format", "full")
+		local list, meta = "", {}
+		if raw ~= "" then
+			local items = {}
+			for _, line in ipairs(vim.split(raw, "\n", { plain = true })) do
+				local id, state, title = line:match("^(%x+) %[(.-)%] (.*)$")
 				if id then
-					local age = updated[id] and format_age(now - updated[id]) or "?"
-					lines[i] = ("%s %4s %s%s"):format(id, age, state == "closed" and "[closed] " or "", rest)
+					table.insert(items, { id = id, state = state, title = title, tags = {} })
+				elseif line:find("^ +") and #items > 0 then
+					items[#items].tags = parse_issue_detail(line)
 				end
+			end
+			local updated, now = issue_updated_times(), os.time()
+			local lines = {}
+			for i, item in ipairs(items) do
+				local age = updated[item.id] and format_age(now - updated[item.id]) or "?"
+				local parts = vim.list_extend({ item.title }, item.tags)
+				lines[i] = ("%s %4s %s%s"):format(
+					item.id,
+					age,
+					item.state == "closed" and "[closed] " or "",
+					table.concat(parts, " · ")
+				)
+				meta[i] = { title_len = #item.title, tags = item.tags }
 			end
 			list = table.concat(lines, "\n")
 		end
 		-- New issues are open, so do not invite to write them where they would not show up.
 		local hint = name == "closed" and "" or "<!-- Write a new issue below, title first, and send it with :w -->"
 		show(vim.trim(list .. "\n\n" .. hint) .. "\n")
+		vim.b[ev.buf].issue_meta = meta
+		apply_list_highlights(ev.buf, meta)
 
 		-- Open an issue with Enter as well as with `gf`, keeping its usual move down on other lines.
 		vim.keymap.set("n", "<CR>", function()
@@ -585,6 +666,7 @@ local function edit_issue(ev)
 				local lines = vim.split(vim.b[ev.buf].issue_shown, "\n", { plain = true })
 				lines[vim.fn.line(".")] = ("%s %4s %s%s"):format(id, "now", reopen and "" or "[closed] ", rest)
 				show(table.concat(lines, "\n"))
+				apply_list_highlights(ev.buf, vim.b[ev.buf].issue_meta or {})
 			else
 				vim.cmd.edit()
 			end
