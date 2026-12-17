@@ -84,7 +84,7 @@ assert(shows("  a comment\n") and not vim.bo.modified and changes() == 2, notifi
 
 -- Rejected text must stay in the buffer, whether it changes the shown part or Git refuses it.
 keys("ggdd:w<CR>")
-assert(notified:find("Only text added at the end", 1, true) and vim.bo.modified and changes() == 2)
+assert(notified:find("Only titles and text added at the end", 1, true) and vim.bo.modified and changes() == 2)
 keys("uGotext<CR>State: closed<Esc>:w<CR>")
 assert(notified:find("trailers", 1, true) and shows("State: closed") and vim.bo.modified and changes() == 2)
 keys(":e!<CR>")
@@ -115,9 +115,9 @@ assert(vim.fn.getline(1):find("^%x%x%x%x%x%x%x  now title$") and changes() == 6,
 keys("u")
 assert(vim.fn.getline(1):find("^%x%x%x%x%x%x%x  now title$") and not vim.bo.modified)
 
--- Edits to the listed issues are never sent, and an unsent new issue blocks closing.
+-- Non-title edits to listed issues are rejected, and an unsent draft blocks closing.
 keys("ggx:w<CR>")
-assert(notified:find("Only text added at the end", 1, true) and changes() == 6)
+assert(notified:find("Only titles and text added at the end", 1, true) and changes() == 6)
 keys("uGodraft<Esc>gg<leader>c")
 assert(notified:find(":w", 1, true) and shows("draft") and changes() == 6)
 keys(":e!<CR>")
@@ -278,6 +278,63 @@ assert(
 )
 keys("<leader>c")
 assert(vim.deep_equal(line_marks(meta_line), vim.list_extend({ { meta_id .. "  now", "Comment" } }, expected_tags)))
+
+-- Titles can be edited in place in a list (including batch edits), updating highlights on reload.
+local before_edits = changes()
+vim.api.nvim_buf_set_lines(0, meta_line - 1, meta_line, false, {
+	meta_id .. "  now renamed · title · bug · area=ui · assignee=alice@example.com · priority=critical · milestone=v1 launch",
+})
+vim.api.nvim_buf_set_lines(0, high_line - 1, high_line, false, {
+	(vim.fn.getline(high_line):gsub("added elsewhere", "renamed high", 1)),
+})
+keys(":w<CR>")
+assert(not vim.bo.modified and changes() == before_edits + 2, notified)
+assert(
+	vim.fn.getline(meta_line)
+		== meta_id .. "  now renamed · title · bug · area=ui · assignee=alice@example.com · priority=critical · milestone=v1 launch",
+	vim.fn.getline(meta_line)
+)
+assert(vim.fn.getline(high_line):find("renamed high · bug · priority=high$", 1, false), vim.fn.getline(high_line))
+assert(vim.deep_equal(line_marks(meta_line), vim.list_extend({ { meta_id .. "  now", "Comment" } }, expected_tags)))
+
+-- Validation runs before any Git write: editing a tag or clearing a title aborts all edits in the same `:w`.
+vim.api.nvim_buf_set_lines(0, meta_line - 1, meta_line, false, {
+	(vim.fn.getline(meta_line):gsub("renamed · title", "should not save", 1)),
+})
+vim.api.nvim_buf_set_lines(0, high_line - 1, high_line, false, {
+	(vim.fn.getline(high_line):gsub("priority=high", "priority=low", 1)),
+})
+keys(":w<CR>")
+assert(notified:find("Only titles and text added at the end", 1, true) and vim.bo.modified and changes() == before_edits + 2)
+keys(":e!<CR>")
+vim.api.nvim_buf_set_lines(0, high_line - 1, high_line, false, {
+	(vim.fn.getline(high_line):gsub("renamed high", "", 1)),
+})
+keys(":w<CR>")
+assert(notified:find("cannot be empty", 1, true) and vim.bo.modified and changes() == before_edits + 2)
+keys(":e!<CR>")
+
+-- Titles can also be edited in issue details, either alone or together with a new comment.
+vim.api.nvim_win_set_cursor(0, { meta_line, 0 })
+keys("<CR>")
+assert(vim.api.nvim_buf_get_name(0) == "issue://" .. meta_id and shows("Title:   renamed · title"))
+vim.api.nvim_buf_set_lines(0, 2, 3, false, { "Title:   detail title" })
+keys(":w<CR>")
+assert(shows("Title:   detail title\n") and not vim.bo.modified and changes() == before_edits + 3, notified)
+-- Editing the title and writing a comment in the same `:w` sends both.
+vim.api.nvim_buf_set_lines(0, 2, 3, false, { "Title:   title with comment" })
+keys("Gonote below<Esc>:w<CR>")
+assert(shows("Title:   title with comment\n") and shows("  note below\n") and changes() == before_edits + 5, notified)
+-- Empty titles and edits to other header lines are rejected, while an unchanged `:w` is a no-op.
+vim.api.nvim_buf_set_lines(0, 2, 3, false, { "Title:   " })
+keys(":w<CR>")
+assert(notified:find("cannot be empty", 1, true) and vim.bo.modified and changes() == before_edits + 5)
+keys(":e!<CR>")
+vim.api.nvim_buf_set_lines(0, 3, 4, false, { "Author:  Someone Else" })
+keys(":w<CR>")
+assert(notified:find("Only titles and text added at the end", 1, true) and vim.bo.modified and changes() == before_edits + 5)
+keys(":e!<CR>:w<CR>")
+assert(not notified and not vim.bo.modified and changes() == before_edits + 5)
 
 -- Missing issues report the command's own error.
 keys(":e issue://abcdef0<CR>")

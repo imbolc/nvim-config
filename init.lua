@@ -511,21 +511,28 @@ local function parse_issue_detail(detail)
 	return tags
 end
 
+-- Return the 1-based byte offset of the space immediately before the title on a list line.
+local function list_title_start(line)
+	local prefix_end = line and line:match("^%x%x%x%x%x%x%x +%S+()")
+	if not prefix_end then
+		return nil
+	end
+	return line:match("^ %[closed%]()", prefix_end) or prefix_end
+end
+
 -- Highlight list metadata (ID, age, state, and trailing tags) so issue titles stand out while skimming.
 local function apply_list_highlights(buf, meta)
 	vim.api.nvim_buf_clear_namespace(buf, issue_ns, 0, -1)
 	local lines = vim.api.nvim_buf_get_lines(buf, 0, #meta, false)
 	for i, item in ipairs(meta) do
 		local line = lines[i]
-		local prefix_end = line and line:match("^%x%x%x%x%x%x%x +%S+()")
-		if prefix_end then
+		local title_gap = list_title_start(line)
+		if title_gap then
 			local row = i - 1
-			local closed_end = line:match("^ %[closed%]()", prefix_end)
 			-- Dim ID, relative age, and optional `[closed]` tag together before the title.
-			local head_end = (closed_end or prefix_end) - 1
-			vim.api.nvim_buf_set_extmark(buf, issue_ns, row, 0, { end_col = head_end, hl_group = "Comment" })
+			vim.api.nvim_buf_set_extmark(buf, issue_ns, row, 0, { end_col = title_gap - 1, hl_group = "Comment" })
 			-- Skip the title's exact byte length so ` · ` inside a title is never highlighted as metadata.
-			local pos = head_end + 1 + item.title_len
+			local pos = title_gap + item.title_len
 			for _, tag in ipairs(item.tags) do
 				local sep_end = pos + #" · "
 				local tag_end = sep_end + #tag
@@ -538,6 +545,59 @@ local function apply_list_highlights(buf, meta)
 			end
 		end
 	end
+end
+
+-- Validate buffer edits on `:w` and return queued title edits plus any new issue or comment added at the end.
+local function collect_issue_writes(buf, name, is_list)
+	local edit_err = "Only titles and text added at the end can be sent, undo the other changes first"
+	local shown_lines = vim.split(vim.b[buf].issue_shown, "\n", { plain = true })
+	local buf_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+	if #buf_lines < #shown_lines then
+		error(edit_err, 0)
+	end
+
+	local meta = is_list and (vim.b[buf].issue_meta or {}) or {}
+	local title_edits = {}
+	for i = 1, #shown_lines - 1 do
+		if buf_lines[i] ~= shown_lines[i] then
+			if is_list and meta[i] then
+				local title_gap = list_title_start(shown_lines[i])
+				local prefix = title_gap and shown_lines[i]:sub(1, title_gap)
+				local suffix = title_gap and shown_lines[i]:sub(title_gap + meta[i].title_len + 1)
+				if
+					not prefix
+					or not vim.startswith(buf_lines[i], prefix)
+					or (suffix ~= "" and not vim.endswith(buf_lines[i], suffix))
+					or #buf_lines[i] < #prefix + #suffix
+				then
+					error(edit_err, 0)
+				end
+				local old_title = shown_lines[i]:sub(#prefix + 1, #shown_lines[i] - #suffix)
+				local new_title = vim.trim(buf_lines[i]:sub(#prefix + 1, #buf_lines[i] - #suffix))
+				if new_title == "" then
+					error("Issue title cannot be empty", 0)
+				end
+				if new_title ~= old_title then
+					table.insert(title_edits, { id = shown_lines[i]:sub(1, 7), title = new_title })
+				end
+			elseif not is_list and i == 3 and vim.startswith(shown_lines[3], "Title:   ") then
+				local new_title = buf_lines[3]:match("^Title:%s*(.*)$")
+				if not new_title then
+					error(edit_err, 0)
+				end
+				new_title = vim.trim(new_title)
+				if new_title == "" then
+					error("Issue title cannot be empty", 0)
+				end
+				if new_title ~= vim.trim(shown_lines[3]:sub(10)) then
+					table.insert(title_edits, { id = name, title = new_title })
+				end
+			else
+				error(edit_err, 0)
+			end
+		end
+	end
+	return title_edits, vim.trim(table.concat(buf_lines, "\n", #shown_lines))
 end
 
 -- Parse a formatted issue list line into its ID, closed flag, and title/metadata text.
@@ -572,19 +632,19 @@ local function edit_issue(ev)
 	local bo = vim.bo[ev.buf]
 
 	if ev.event == "BufWriteCmd" then
-		-- Send only the text added at the end, because git-native-issue cannot edit descriptions and comments.
-		local text = table.concat(vim.api.nvim_buf_get_lines(ev.buf, 0, -1, false), "\n")
-		local shown = vim.b[ev.buf].issue_shown
-		if not vim.startswith(text, shown) then
-			error("Only text added at the end can be sent, undo the other changes first", 0)
+		-- Validate all changes before touching Git so invalid edits never leave partial updates behind.
+		local title_edits, text = collect_issue_writes(ev.buf, name, is_list)
+		for _, edit in ipairs(title_edits) do
+			git_issue("edit", edit.id, "-t", edit.title)
 		end
-		text = vim.trim(text:sub(#shown + 1))
-		if is_list then
-			-- Split the text like a commit message: the first line is the title, the rest is the description.
-			local title, body = text:match("^([^\n]*)\n*(.*)$")
-			git_issue("create", title, "-m", body)
-		else
-			git_issue("comment", name, "-m", text)
+		if text ~= "" then
+			if is_list then
+				-- Split the text like a commit message: the first line is the title, the rest is the description.
+				local title, body = text:match("^([^\n]*)\n*(.*)$")
+				git_issue("create", title, "-m", body)
+			else
+				git_issue("comment", name, "-m", text)
+			end
 		end
 	elseif ev.event == "BufReadCmd" or bo.modified then
 		-- Loading needs nothing here, since entering the buffer follows and fills it. On later visits, keep unsent text.
