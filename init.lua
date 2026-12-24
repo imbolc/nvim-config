@@ -958,7 +958,8 @@ if plugin_loading_enabled then
 		formatters = {
 			global_prettier = {
 				command = "/usr/bin/nodejs",
-				args = { "/usr/local/bin/prettier", "--stdin-filepath", "$FILENAME" },
+				-- Consult only .prettierignore: by default Prettier also skips gitignored files, silently leaving e.g. a local config.json5 unformatted.
+				args = { "/usr/local/bin/prettier", "--ignore-path=.prettierignore", "--stdin-filepath", "$FILENAME" },
 				stdin = true,
 			},
 			sqruff = {
